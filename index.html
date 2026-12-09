@@ -44,6 +44,7 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
 
     const statusEl = document.getElementById('status');
     const setStatus = (msg) => {
@@ -51,8 +52,23 @@
       console.log('[Viewer]', msg);
     };
 
+    // --- Editable Settings ---
+    const settings = {
+      backgroundColor: '#1e1e24', // Changed from #d8d8d8
+      modelColor: '#2563eb',      // Case color
+      overrideModelColor: true,   // Toggle between custom color and original GLB texture/color
+      roughness: 0.45,
+      metalness: 0.1,
+      dirLightIntensity: 2.5,
+      dirLightX: 5,
+      dirLightY: 10,
+      dirLightZ: 7,
+      hemiLightIntensity: 1.2,
+      envIntensity: 0.8
+    };
+
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xd8d8d8);
+    scene.background = new THREE.Color(settings.backgroundColor);
 
     const camera = new THREE.PerspectiveCamera(
       45,
@@ -72,10 +88,14 @@
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = settings.envIntensity;
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 1.5));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
-    dirLight.position.set(5, 10, 7);
+    // --- Lights ---
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, settings.hemiLightIntensity);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, settings.dirLightIntensity);
+    dirLight.position.set(settings.dirLightX, settings.dirLightY, settings.dirLightZ);
     scene.add(dirLight);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -83,9 +103,27 @@
     controls.dampingFactor = 0.06;
     controls.enablePan = false;
 
+    let loadedModel = null;
+    const originalColors = new Map();
+
+    function applyModelAppearance() {
+      if (!loadedModel) return;
+      loadedModel.traverse((child) => {
+        if (child.isMesh && child.material) {
+          if (settings.overrideModelColor) {
+            child.material.color.set(settings.modelColor);
+          } else if (originalColors.has(child.uuid)) {
+            child.material.color.copy(originalColors.get(child.uuid));
+          }
+          if ('roughness' in child.material) child.material.roughness = settings.roughness;
+          if ('metalness' in child.material) child.material.metalness = settings.metalness;
+          child.material.needsUpdate = true;
+        }
+      });
+    }
+
     function frameModel(object, cam, orbitControls, padding = 1.35) {
       object.updateMatrixWorld(true);
-
       const box = new THREE.Box3().setFromObject(object);
       const center = box.getCenter(new THREE.Vector3());
 
@@ -119,26 +157,30 @@
     loader.load(
       './models/samsungcase.glb',
       (gltf) => {
-        const model = gltf.scene;
+        loadedModel = gltf.scene;
         let meshCount = 0;
 
-        model.traverse((child) => {
+        loadedModel.traverse((child) => {
           if (child.isMesh) {
             meshCount += 1;
             if (child.material) {
+              // Save original color in case you toggle override off
+              if (child.material.color) {
+                originalColors.set(child.uuid, child.material.color.clone());
+              }
               child.material.side = THREE.DoubleSide;
-              child.material.needsUpdate = true;
             }
           }
         });
 
-        const rawBox = new THREE.Box3().setFromObject(model);
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        console.log('[Viewer] Meshes:', meshCount, 'Raw size:', rawSize);
+        applyModelAppearance();
 
-        scene.add(model);
-        frameModel(model, camera, controls);
-        setStatus(`Loaded (${meshCount} meshes, size ${rawSize.x.toFixed(2)}×${rawSize.y.toFixed(2)}×${rawSize.z.toFixed(2)}) — drag to rotate`);
+        const rawBox = new THREE.Box3().setFromObject(loadedModel);
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+
+        scene.add(loadedModel);
+        frameModel(loadedModel, camera, controls);
+        setStatus(`Loaded (${meshCount} meshes) — drag to rotate`);
       },
       undefined,
       (error) => {
@@ -146,6 +188,38 @@
         setStatus('Error: ' + (error?.message || String(error)));
       }
     );
+
+    // --- UI Panel ---
+    const gui = new GUI({ title: 'Scene Controls' });
+
+    const appearanceFolder = gui.addFolder('Colors & Material');
+    appearanceFolder.addColor(settings, 'backgroundColor').name('Background').onChange((val) => {
+      scene.background.set(val);
+    });
+    appearanceFolder.add(settings, 'overrideModelColor').name('Custom Case Color').onChange(applyModelAppearance);
+    appearanceFolder.addColor(settings, 'modelColor').name('Case Color').onChange(applyModelAppearance);
+    appearanceFolder.add(settings, 'roughness', 0, 1, 0.01).name('Roughness').onChange(applyModelAppearance);
+    appearanceFolder.add(settings, 'metalness', 0, 1, 0.01).name('Metalness').onChange(applyModelAppearance);
+
+    const lightFolder = gui.addFolder('Lighting');
+    lightFolder.add(settings, 'dirLightIntensity', 0, 10, 0.1).name('Key Light Power').onChange((val) => {
+      dirLight.intensity = val;
+    });
+    lightFolder.add(settings, 'dirLightX', -20, 20, 0.5).name('Light Pos X').onChange((val) => {
+      dirLight.position.x = val;
+    });
+    lightFolder.add(settings, 'dirLightY', -20, 20, 0.5).name('Light Pos Y').onChange((val) => {
+      dirLight.position.y = val;
+    });
+    lightFolder.add(settings, 'dirLightZ', -20, 20, 0.5).name('Light Pos Z').onChange((val) => {
+      dirLight.position.z = val;
+    });
+    lightFolder.add(settings, 'hemiLightIntensity', 0, 5, 0.1).name('Ambient Power').onChange((val) => {
+      hemiLight.intensity = val;
+    });
+    lightFolder.add(settings, 'envIntensity', 0, 3, 0.1).name('Reflections').onChange((val) => {
+      scene.environmentIntensity = val;
+    });
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
